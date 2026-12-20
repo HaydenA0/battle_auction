@@ -58,6 +58,17 @@ otherwise the game stops and tell them where the issue in their response is
 
 ### Running :
 
+Writing an algorithm:
+
+```
+./runner myalgo                  # creates myalgo/main.go if it doesn't exist, else plays it against greedybot
+./runner myalgo otheralgo        # plays two algorithms against each other
+./runner myalgo -b ./somebinary  # plays against any binary
+./runner myalgo -seed 42         # extra flags go to the game
+```
+
+Running the game directly:
+
 ```
 go run . [-seed N] [-timeout 5s] <player1-binary> <player2-binary>
 go run . ./bot1 ./bot2

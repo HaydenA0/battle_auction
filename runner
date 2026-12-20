@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# Build and play auction algorithms against each other.
+#
+#   runner <algo>                    play <algo> against greedybot
+#   runner <algo> <other>            play <algo> against <other>
+#   runner <algo> -b <binary>        play <algo> against a binary
+#
+# An algorithm is a folder in the repo with a main.go (examples/ is searched
+# too). If <algo> doesn't exist, runner offers to create it from a template.
+# Flags after the players go to the game, e.g. runner mine -seed 42.
+
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+cd "$root"
+
+usage() {
+	sed -n '2,10s/^# \{0,1\}//p' "$0" >&2
+	exit 2
+}
+
+# Print the package path of algorithm $1, or fail if there is none.
+resolve() {
+	local name=$1
+	if [[ $name != */* && $name != .* && -f $name/main.go ]]; then
+		echo "./$name"
+	elif [[ $name != */* && $name != .* && -f examples/$name/main.go ]]; then
+		echo "./examples/$name"
+	else
+		return 1
+	fi
+}
+
+available() {
+	local dirs=()
+	for f in */main.go examples/*/main.go; do
+		[[ -f $f ]] && dirs+=("$(basename "$(dirname "$f")")")
+	done
+	if ((${#dirs[@]})); then
+		echo "available: ${dirs[*]}" >&2
+	fi
+}
+
+create() {
+	local name=$1
+	if [[ ! $name =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]]; then
+		echo "can't create '$name': use letters, digits, - and _, starting with a letter" >&2
+		exit 1
+	fi
+	if [[ $name == game || $name == examples || -e $name ]]; then
+		echo "can't create '$name': that name is already used in the repo" >&2
+		exit 1
+	fi
+	mkdir "$name"
+	sed "s/__NAME__/$name/g" >"$name/main.go" <<'EOF'
+// Command __NAME__ is a player for the auction game; see the README for the
+// rules. Write your strategy in play, then run it with: ./runner __NAME__
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+
+	"github.com/HaydenA0/battle_auction/game"
+)
+
+// play is called on each of your turns and returns your move. s.ActivePlayer
+// is you, s.CurrentPrice is the price to beat, s.CurrentItem.Score is what
+// the item is worth.
+func play(s game.State) game.Action {
+	me := s.Players[s.ActivePlayer]
+	opponent := s.Players[s.ActivePlayer.Other()]
+	_, _ = me, opponent
+
+	// TODO: write your strategy. bid(n) needs CurrentPrice < n <= me.Money.
+	return stop()
+}
+
+func bid(n int) game.Action { return game.Action{Action: game.ActionBid, Amount: &n} }
+func stop() game.Action     { return game.Action{Action: game.ActionStop} }
+
+func main() {
+	in := bufio.NewScanner(os.Stdin)
+	out := json.NewEncoder(os.Stdout)
+	for in.Scan() {
+		var s game.State
+		if err := json.Unmarshal(in.Bytes(), &s); err != nil {
+			fmt.Fprintln(os.Stderr, "__NAME__:", err)
+			os.Exit(1)
+		}
+		if s.Status != game.StatusBidding {
+			continue // the final state, or an error from the game
+		}
+		if err := out.Encode(play(s)); err != nil {
+			os.Exit(1)
+		}
+	}
+}
+EOF
+	echo "created $name/main.go — write your strategy in play(), then run: ./runner $name"
+}
+
+# Build package $1 into binary $2, showing compile errors if it fails.
+build() {
+	if ! go build -o "$2" "$1" 2>"$tmp/build.log"; then
+		echo "build of $1 failed:" >&2
+		cat "$tmp/build.log" >&2
+		exit 1
+	fi
+}
+
+(($# >= 1)) || usage
+[[ $1 == -h || $1 == --help ]] && usage
+algo=$1
+shift
+
+if ! algo_pkg=$(resolve "$algo"); then
+	echo "'$algo' is not an algorithm in this repo."
+	read -rp "Create $algo/main.go? [y/N] " answer
+	if [[ $answer == [yY]* ]]; then
+		create "$algo"
+	fi
+	exit 0
+fi
+
+opponent_pkg=./examples/greedybot
+opponent_bin=
+opponent_label=$opponent_pkg
+if (($#)); then
+	if [[ $1 == -b ]]; then
+		(($# >= 2)) || usage
+		opponent_bin=$2
+		shift 2
+		if [[ ! -f $opponent_bin || ! -x $opponent_bin ]]; then
+			echo "'$opponent_bin' is not an executable file" >&2
+			exit 1
+		fi
+		[[ $opponent_bin == */* ]] || opponent_bin=./$opponent_bin
+		opponent_label=$opponent_bin
+	elif [[ $1 != -* ]]; then
+		if ! opponent_pkg=$(resolve "$1"); then
+			echo "'$1' is not an algorithm in this repo." >&2
+			available
+			exit 1
+		fi
+		opponent_label=$opponent_pkg
+		shift
+	fi
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+build . "$tmp/battle_auction"
+build "$algo_pkg" "$tmp/player1"
+if [[ -z $opponent_bin ]]; then
+	build "$opponent_pkg" "$tmp/player2"
+	opponent_bin=$tmp/player2
+fi
+
+echo "player1: $algo_pkg"
+echo "player2: $opponent_label"
+"$tmp/battle_auction" "$@" "$tmp/player1" "$opponent_bin"
